@@ -24,6 +24,10 @@ BaseScreen::~BaseScreen() {
     }
 }
 
+const char* BaseScreen::title_text() const {
+    return nullptr;
+}
+
 void BaseScreen::init() {
     if (root_) {
         return;
@@ -35,6 +39,12 @@ void BaseScreen::init() {
 
     lv_obj_set_size(root_, view::kScreenWidth, view::kScreenHeight);
     reactive::bind_theme(root_, view_model_.dark_mode_subject(), reactive::ThemeRole::Screen);
+
+    if (full_layout()) {
+        // Custom screens draw the whole viewport themselves.
+        build_content(root_);
+        return;
+    }
 
     title_bar_ = std::make_unique<view::widgets::TitleBar>(root_, view_model_, assets_);
     title_bar_->build();

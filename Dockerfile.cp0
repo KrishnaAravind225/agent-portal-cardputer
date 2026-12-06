@@ -1,0 +1,28 @@
+# Cross-build image for CardputerZero (aarch64 Debian package) from any host.
+#
+#   docker build -f Dockerfile.cp0 -t cp0-cross .
+#   docker run --rm -v "%cd%:/src" cp0-cross
+#
+# The entrypoint configures + builds + packages via the cp0-cross CMake presets,
+# producing dist/AgentPortal_<ver>_rev1_arm64.deb.
+FROM debian:trixie-slim
+
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential \
+        cmake \
+        ninja-build \
+        git \
+        ca-certificates \
+        gcc-aarch64-linux-gnu \
+        g++-aarch64-linux-gnu \
+        file \
+        && rm -rf /var/lib/apt/lists/*
+
+# CMake 3.31+ is required by the project; trixie ships a recent enough cmake.
+RUN cmake --version | head -n1
+
+WORKDIR /src
+
+# Default: run the full aarch64 package workflow.
+CMD ["bash", "-lc", "cmake --workflow --preset cp0-cross-package"]

@@ -6,12 +6,15 @@
 
 #pragma once
 
+#include "agent_client.h"
+
 #include <string>
 
 namespace app {
 
 struct ApplicationConfig {
     bool dark_mode = false;
+    platform::agent::AgentConfig agent;
 };
 
 bool load_application_config(const std::string& path,

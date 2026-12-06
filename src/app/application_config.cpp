@@ -96,6 +96,23 @@ bool load_application_config(const std::string& path,
                 return false;
             }
         }
+        else if (section == "agent") {
+            const auto value = trim(line.substr(separator + 1));
+            if (key == "base_url") {
+                config.agent.base_url = value;
+            }
+            else if (key == "username") {
+                config.agent.username = value;
+            }
+            else if (key == "password") {
+                config.agent.password = value;
+            }
+            else if (key == "thread_prefix") {
+                if (!value.empty()) {
+                    config.agent.thread_prefix = value;
+                }
+            }
+        }
     }
 
     return true;

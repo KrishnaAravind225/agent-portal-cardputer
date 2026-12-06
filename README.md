@@ -43,19 +43,30 @@ It is intended to be used as a clean development baseline: desktop builds use an
 
 ## Project Overview
 
-In this example project, we used small MVVM-style structure around LVGL:
+This build of the template is an **AI Agent chat client** called **Agent Portal**. It talks to a remote
+agent backend (see `config/agent-portal.conf`) over its REST + WebSocket API and
+lets the user sign in, browse conversations, read replies, and send text, a
+camera photo, or a voice clip.
+
+The app keeps the template's small MVVM-style structure around LVGL:
 
 - **UI layer**: screens and widgets are implemented with LVGL objects. `BaseScreen` owns the page root, title bar, nav bar, and page content. Widgets derive from `BaseWidgets` and expose a `build()` entry point.
-- **Data model**: `BaseModel` stores application state such as current page and theme mode.
-- **View model**: `BaseViewModel` exposes model state as LVGL observer subjects and provides UI actions such as page switching, counter updates, theme toggle, and quit request.
+- **Data model**: `BaseModel` stores shell state; `AgentModel` (`src/model/agent_model.*`) stores session, thread, composer, and attachment state.
+- **View model**: `BaseViewModel` exposes shell state as LVGL observer subjects; `AgentViewModel` (`src/viewmodel/agent_viewmodel.*`) exposes agent state and actions such as `login`, `open_thread`, `send_text`, `capture_photo`, and `record_voice`.
 - **Reactive/data binding**: `src/reactive` wraps LVGL observer subjects and common bindings so labels, styles, flags, widget values, and events can be connected to application state.
-- **Data flow**: user input triggers widget callbacks, callbacks update `BaseViewModel`, view model publishes subjects, and bound UI objects refresh automatically through LVGL observers.
-- **Platform layer**: platform code owns Linux input integration and other hardware-facing services. The nav bar maps hardware/keyboard keys `4` to `8`, plus `ESC` for quit.
+- **Data flow**: user input triggers widget callbacks, callbacks update the view model, the view model publishes subjects, and bound UI objects refresh automatically through LVGL observers.
+- **Networking**: `src/platform/net` implements a self-contained HTTP/WebSocket/TLS client plus a JSON parser and base64 codec. All blocking I/O runs on worker threads and posts results back to the UI through a bounded event queue drained once per frame in `AgentViewModel::pump()`.
+- **Media**: `src/platform/media` captures a still photo from V4L2 (`/dev/video*`) and exposes a voice-recording entry point. The desktop simulator reports both as unsupported instead of faking success.
 
-Current demo UI:
+### Agent screens
 
-- Page 1: Hello World, font weight toggle, LVGL version info, light/dark theme toggle, page navigation.
-- Page 2: Counter page, increment/decrement actions, simple page navigation.
+1. **Sign in** — username + password form. Focus moves with `TAB`; `ENTER` submits. The backend URL comes from config.
+2. **Conversations** — lists only threads whose id starts with `thread_prefix` (default `cardputer-`), because the shared backend also serves other UIs. `Sync` refreshes, `+ New conversation` starts a `cardputer-*` thread and opens it, `Quit` exits.
+3. **Chat** — transcript with user/assistant/tool bubbles, a one-line composer, and `PIC` / `MIC` attachment buttons. `ENTER` or `Send` transmits; `Back` returns to the thread list.
+
+Authentication uses `POST /api/auth/login` -> JWT bearer token. The chat socket
+is `WS /ws?token=...`; replies are streamed from the workflow chunk format
+documented in `.agents/skills/cardputerzero-ui-feature/ai-documentation.json`.
 
 ## Repository Layout
 
@@ -104,9 +115,9 @@ Common CMake cache options:
 | Option | Default | Description |
 | --- | --- | --- |
 | `USE_DESKTOP` | `ON` | Build SDL desktop simulator when `ON`; build embedded Linux target when `OFF`. |
-| `APP_NAME` | `template_app` | Application name used by installed asset lookup. |
+| `APP_NAME` | `agent_portal` | Application name used by installed asset lookup. |
 | `APP_ASSETS_ROOT` | empty | Optional runtime asset root. Expected layout includes `fonts/`, `images/`, etc. |
-| `APP_CONFIG_FILE` | platform default | Optional config path. Defaults to `config/template-app.conf` for desktop builds and `/etc/template-app.conf` for device builds. |
+| `APP_CONFIG_FILE` | platform default | Optional config path. Defaults to `config/agent-portal.conf` for desktop builds and `/etc/agent-portal.conf` for device builds. |
 | `APP_KEY_INPUT_DEVICE` | empty | Optional Linux evdev device path, e.g. `/dev/input/event0`. Empty means auto-scan `/dev/input/event*`. |
 | `APP_FRAMEBUFFER_DEVICE` | `/dev/fb0` | Linux framebuffer device used by embedded builds when `APP_USE_DRM=OFF`. |
 | `APP_USE_DRM` | `OFF` | Use LVGL's Linux DRM/KMS backend instead of fbdev for embedded builds. |
@@ -119,19 +130,34 @@ Asset lookup order:
 2. source-tree `assets/` for development
 3. `/usr/share/<APP_NAME>/` for installed deployments
 
-Theme startup behavior is configured in `config/template-app.conf`:
+Theme startup behavior is configured in `config/agent-portal.conf`:
 
 ```ini
 [application]
 dark_mode=yes
+
+[agent]
+base_url=http://localhost:8000
+username=
+password=
+thread_prefix=cardputer-
 ```
 
 Set `dark_mode` to `yes` or `no`. The parser also accepts `true`/`false` and `1`/`0`.
-Installed device builds use `/etc/template-app.conf` as the system default. Changing the theme
+`base_url` accepts `http://host:port` or `https://host`. `username`/`password`
+optionally pre-fill the sign-in form. `thread_prefix` filters the conversation
+list and names new conversations.
+
+Installed device builds use `/etc/agent-portal.conf` as the system default. Changing the theme
 from the navigation bar (keyboard shortcut `6`) writes a per-user override to
-`$XDG_CONFIG_HOME/template-app/template-app.conf`, or `~/.config/template-app/template-app.conf`
+`$XDG_CONFIG_HOME/agent-portal/agent-portal.conf`, or `~/.config/agent-portal/agent-portal.conf`
 when `XDG_CONFIG_HOME` is not set. The per-user file takes precedence on the next launch.
 
+### TLS
+
+Linux/CM0 builds link OpenSSL (resolved from the system or the BSP sysroot).
+Windows builds use WinHTTP for HTTPS and plain `ws://` for WebSockets. Build with
+`-DAPP_USE_TLS=OFF` only if you deliberately target a plain `http://` backend.
 ## Desktop Builds
 
 Desktop builds are intended for fast UI development. LVGL renders at the device-native `320x170` resolution, while SDL composites that texture into a hardware-accelerated, high-DPI simulator window with the full-resolution device shell.
@@ -190,9 +216,9 @@ cmake --build --preset linux-x86-64-dbg
 Run:
 
 ```shell
-./build/linux-x86-64/Debug/template_app
+./build/linux-x86-64/Debug/agent_portal
 # or launch release build
-# ./build/linux-x86-64/Release/template_app
+# ./build/linux-x86-64/Release/agent_portal
 ```
 
 ### macOS Desktop
@@ -235,9 +261,9 @@ cmake --build --preset darwin-arm64-dbg
 Run:
 
 ```shell
-./build/darwin-arm64/Debug/template_app
+./build/darwin-arm64/Debug/agent_portal
 # or launch release build
-# ./build/darwin-arm64/Release/template_app
+# ./build/darwin-arm64/Release/agent_portal
 ```
 
 For Intel macOS, use the `darwin-x86-64` configure preset and matching build preset:
@@ -247,9 +273,9 @@ cmake --preset darwin-x86-64
 cmake --build --preset darwin-x86-64-dbg
 # alternatively, you can run release build
 # cmake --build --preset darwin-x86-64-rel
-./build/darwin-x86-64/Debug/template_app
+./build/darwin-x86-64/Debug/agent_portal
 # or launch release build
-# ./build/darwin-x86-64/Release/template_app
+# ./build/darwin-x86-64/Release/agent_portal
 ```
 
 ### Windows Desktop
@@ -315,11 +341,11 @@ Configure and build with MSVC:
 ```powershell
 cmake --preset win32-msvc
 cmake --build --preset win32-msvc-dbg
-.\build\msvc\Debug\template_app.exe
+.\build\msvc\Debug\agent_portal.exe
 
 # alternatively for release build
 # cmake --build --preset win32-msvc-rel
-# .\build\msvc\Release\template_app.exe
+# .\build\msvc\Release\agent_portal.exe
 ```
 
 Configure and build with MinGW-w64:
@@ -344,11 +370,11 @@ Configure and build with MinGW-w64:
 ```powershell
 cmake --preset win32-mingw64
 cmake --build --preset win32-mingw64-dbg
-.\build\mingw64\Debug\template_app.exe
+.\build\mingw64\Debug\agent_portal.exe
 
 # alternatively for release build
 # cmake --build --preset win32-mingw64-rel
-#.\build\mingw64\Release\template_app.exe
+#.\build\mingw64\Release\agent_portal.exe
 ```
 > [!NOTE]
 > `VCPKG` will handle the dependencies during CMake configuration process automatically, 
@@ -373,11 +399,26 @@ sudo apt install crossbuild-essential-arm64
 brew install aarch64-unknown-linux-gnu
 ```
 
-> [!NOTE]
-> On Windows, it's recommended to use WSL for cross build
-> or you can download [cross compile tools](https://sysprogs.com/getfile/2542/raspberry64-gcc14.2.0.exe) and configure the `PATH` yourself
+### Building on Windows (recommended: Docker)
 
-Configure:
+A native aarch64 Linux cross toolchain is not practical on Windows. The repository ships
+`Dockerfile.cp0`, which builds the ARM64 Debian package inside a Debian container:
+
+```powershell
+docker build -f Dockerfile.cp0 -t cp0-cross-builder .
+docker run --rm -v "${PWD}:/src" cp0-cross-builder `
+  bash -lc "cmake --preset cp0-cross && cmake --build build/cp0-cross --config Release && (cd build/cp0-cross && cpack -C Release)"
+```
+
+The package is written to `dist/AgentPortal_<version>_rev1_arm64.deb`.
+
+> [!NOTE]
+> This app talks to a plain `http://` backend, so the `cp0-cross`/`cp0-native` presets set
+> `APP_USE_TLS=OFF` and do not require OpenSSL in the BSP. If you point the app at an
+> `https://` / `wss://` endpoint, remove that cache variable and ensure the BSP sysroot
+> provides `openssl/ssl.h` plus `libssl`/`libcrypto`.
+
+Configure (Linux/macOS host with the toolchain installed):
 
 ```shell
 cmake --preset cp0-cross
@@ -402,7 +443,7 @@ By default, the debian package is copied to '$HOME' folder, normally it's under 
 On your device, install the copied package with `apt` and replace the package file name with the one you copied:
 
 ```shell
-sudo apt install --no-install-recommends ./TemplateApp_0.2.1_rev1_arm64.deb
+sudo apt install --no-install-recommends ./AgentPortal_0.2.1_rev1_arm64.deb
 ```
 
 
@@ -478,20 +519,20 @@ Debian packages are produced with CPack and written to `dist/`. The package file
 Default example:
 
 ```text
-dist/TemplateApp_0.2.1_rev1_arm64.deb
+dist/AgentPortal_0.2.1_rev1_arm64.deb
 ```
 
 Package layout:
 
 | Path | Content |
 | --- | --- |
-| `/usr/bin/template_app` | Application executable. |
-| `/etc/template-app.conf` | System-default application settings, including the startup theme. |
-| `/usr/share/template_app/` | Runtime assets: fonts, images, audio. |
-| `/usr/share/APPLaunch/applications/template_app.desktop` | APPLaunch launcher entry. |
+| `/usr/bin/agent_portal` | Application executable. |
+| `/etc/agent-portal.conf` | System-default application settings, including the startup theme. |
+| `/usr/share/agent_portal/` | Runtime assets: fonts, images, audio. |
+| `/usr/share/APPLaunch/applications/agent_portal.desktop` | APPLaunch launcher entry. |
 | `/usr/share/APPLaunch/share/images/template*.png` | APPLaunch launcher icons/fallbacks. |
-| `/usr/lib/systemd/system/template_app.service` | Optional systemd service for embedded autostart. |
-| `/usr/share/doc/template_app/` | README and third-party asset license notes. |
+| `/usr/lib/systemd/system/agent_portal.service` | Optional systemd service for embedded autostart. |
+| `/usr/share/doc/agent_portal/` | README and third-party asset license notes. |
 
 Build and package:
 

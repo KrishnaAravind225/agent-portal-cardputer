@@ -6,7 +6,7 @@
 
 cmake_minimum_required(VERSION 3.31)
 
-project(template_app VERSION 0.2.1 LANGUAGES C CXX)
+project(agent_portal VERSION 0.2.1 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -20,22 +20,24 @@ set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
 set(USE_DESKTOP ON CACHE BOOL "Build the desktop emulator target with LVGL SDL support")
 set(APP_NAME "${PROJECT_NAME}" CACHE STRING "Application name used for installed asset lookup")
 set(APP_ASSETS_ROOT "" CACHE PATH "Optional runtime assets root. Expected subdirectories include fonts/")
-set(APP_CONFIG_FILE "" CACHE FILEPATH "Application config file; defaults to the repository file on desktop and /etc/template-app.conf on device")
+set(APP_CONFIG_FILE "" CACHE FILEPATH "Application config file; defaults to the repository file on desktop and /etc/agent-portal.conf on device")
 set(APP_KEY_INPUT_DEVICE "" CACHE STRING "Optional Linux evdev keyboard/keypad device path, e.g. /dev/input/event0")
 set(APP_FRAMEBUFFER_DEVICE "/dev/fb0" CACHE STRING "Linux framebuffer device path used by embedded builds")
 set(APP_DRM_DEVICE "/dev/dri/card0" CACHE STRING "Linux DRM device path used when APP_USE_DRM=ON")
 set(APP_DRM_CONNECTOR_ID "-1" CACHE STRING "DRM connector id used when APP_USE_DRM=ON; -1 auto-selects")
 set(APP_USE_DRM OFF CACHE BOOL "Enable LVGL Linux DRM/KMS backend for embedded Linux builds")
 set(CM0_ALLOW_FETCH_DEPS ON CACHE BOOL "Allow downloading missing CM0 BSP/dependencies during cross builds")
+# TLS backend for the agent client: OpenSSL on Linux/CM0, WinHTTP/SChannel on Windows.
+set(APP_USE_TLS ON CACHE BOOL "Enable TLS (OpenSSL) for agent HTTPS/WSS connections on Linux")
 # Export compile commands
 # Used for IDE IntelliSense
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON CACHE BOOL "Export compile_commands.json" FORCE)
 
 if(NOT APP_CONFIG_FILE)
     if(USE_DESKTOP)
-        set(APP_CONFIG_FILE "${CMAKE_CURRENT_SOURCE_DIR}/config/template-app.conf")
+        set(APP_CONFIG_FILE "${CMAKE_CURRENT_SOURCE_DIR}/config/agent-portal.conf")
     else()
-        set(APP_CONFIG_FILE "/etc/template-app.conf")
+        set(APP_CONFIG_FILE "/etc/agent-portal.conf")
     endif()
 endif()
 
@@ -413,6 +415,8 @@ target_include_directories(${PROJECT_NAME}_platform
     PUBLIC
         ${LVGL_INCLUDE_DIR}
         "${CMAKE_CURRENT_SOURCE_DIR}/src/platform"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/net"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/media"
 )
 
 target_compile_definitions(${PROJECT_NAME}_platform
@@ -423,9 +427,54 @@ target_compile_definitions(${PROJECT_NAME}_platform
         APP_DRM_CONNECTOR_ID=${APP_DRM_CONNECTOR_ID}
 )
 
+# Networking (agent client + HTTP/WebSocket/TLS) lives under src/platform/net.
+# Resolve the socket and TLS dependencies here.
+if(USE_DESKTOP)
+    if(WIN32)
+        set(APP_PLATFORM_NET_LIBS ws2_32 winhttp)
+    else()
+        find_package(Threads REQUIRED)
+        set(APP_PLATFORM_NET_LIBS Threads::Threads)
+        if(APP_USE_TLS)
+            find_package(OpenSSL REQUIRED)
+            list(APPEND APP_PLATFORM_NET_LIBS OpenSSL::SSL OpenSSL::Crypto)
+        endif()
+    endif()
+    if(APP_USE_TLS AND NOT WIN32)
+        target_compile_definitions(${PROJECT_NAME}_platform PUBLIC APP_PLATFORM_HAS_TLS=1)
+    endif()
+else()
+    # Cross build: resolve OpenSSL + pthread from the BSP sysroot when TLS is
+    # requested. The agent only needs TLS for https:// / wss:// endpoints; a
+    # plain http:// deployment builds fine without it.
+    set(APP_PLATFORM_NET_LIBS ${PTHREAD_LIBRARY})
+    if(APP_USE_TLS)
+        cm0_find_header(OPENSSL_SSL_INCLUDE_DIR openssl/ssl.h
+            "${CM0_SYSROOT}/usr/include"
+            "${CM0_SYSROOT}/usr/include/${CM0_MULTIARCH}"
+        )
+        cm0_find_library(OPENSSL_SSL_LIBRARY ssl libssl.so.3 libssl.so)
+        cm0_find_library(OPENSSL_CRYPTO_LIBRARY crypto libcrypto.so.3 libcrypto.so)
+        if(OPENSSL_SSL_INCLUDE_DIR AND OPENSSL_SSL_LIBRARY AND OPENSSL_CRYPTO_LIBRARY)
+            cm0_add_imported_library(CM0::OpenSSL_TLS "${OPENSSL_SSL_LIBRARY}" "${OPENSSL_SSL_INCLUDE_DIR}")
+            cm0_add_imported_library(CM0::OpenSSL_Crypto "${OPENSSL_CRYPTO_LIBRARY}" "${OPENSSL_SSL_INCLUDE_DIR}")
+            set_target_properties(CM0::OpenSSL_TLS PROPERTIES
+                INTERFACE_LINK_LIBRARIES CM0::OpenSSL_Crypto)
+            set(APP_PLATFORM_NET_LIBS CM0::OpenSSL_TLS ${PTHREAD_LIBRARY})
+            target_compile_definitions(${PROJECT_NAME}_platform PUBLIC APP_PLATFORM_HAS_TLS=1)
+            message(STATUS "Agent TLS enabled via BSP OpenSSL")
+        else()
+            message(WARNING "OpenSSL not found in BSP sysroot; building agent without TLS (http:// only)")
+        endif()
+    else()
+        message(STATUS "Agent TLS disabled (APP_USE_TLS=OFF); http:// and ws:// only")
+    endif()
+endif()
+
 target_link_libraries(${PROJECT_NAME}_platform
     PUBLIC
         lvgl
+        ${APP_PLATFORM_NET_LIBS}
 )
 
 # ====================================================
@@ -471,6 +520,37 @@ target_link_libraries(${PROJECT_NAME}_reactive
         lvgl
 )
 
+# ====================================================
+# ViewModel sources
+# ====================================================
+file(GLOB_RECURSE VIEWMODEL_SOURCES CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/viewmodel/*.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/viewmodel/*.cpp"
+)
+
+add_library(${PROJECT_NAME}_viewmodel
+    STATIC
+    ${VIEWMODEL_SOURCES}
+)
+
+target_include_directories(${PROJECT_NAME}_viewmodel
+    PUBLIC
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/viewmodel/"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/model"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/platform"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/net"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/media"
+        ${LVGL_INCLUDE_DIR}
+)
+
+target_link_libraries(${PROJECT_NAME}_viewmodel
+    PUBLIC
+        lvgl
+        ${PROJECT_NAME}_reactive
+        ${PROJECT_NAME}_model
+        ${PROJECT_NAME}_platform
+)
+
 file(GLOB_RECURSE UI_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/view/*.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/view/*.cpp"  
@@ -499,34 +579,7 @@ target_link_libraries(${PROJECT_NAME}_view
         lvgl
         ${PROJECT_NAME}_reactive
         ${PROJECT_NAME}_platform
-)
-
-# ====================================================
-# ViewModel sources
-# ====================================================
-file(GLOB_RECURSE VIEWMODEL_SOURCES CONFIGURE_DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/viewmodel/*.c"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/viewmodel/*.cpp"
-)
-
-add_library(${PROJECT_NAME}_viewmodel
-    STATIC
-    ${VIEWMODEL_SOURCES}
-)
-
-target_include_directories(${PROJECT_NAME}_viewmodel
-    PUBLIC
-        "${CMAKE_CURRENT_SOURCE_DIR}/src/viewmodel/"
-        "${CMAKE_CURRENT_SOURCE_DIR}/src/model"
-        ${LVGL_INCLUDE_DIR}
-)
-
-target_link_libraries(${PROJECT_NAME}_viewmodel
-    PUBLIC
-        lvgl
-        ${PROJECT_NAME}_reactive
-        ${PROJECT_NAME}_model
-        ${PROJECT_NAME}_platform
+        ${PROJECT_NAME}_viewmodel
 )
 
 

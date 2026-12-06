@@ -35,6 +35,8 @@ KeyReleaseListener key_release_listener = nullptr;
 void* key_release_listener_user_data = nullptr;
 GlobalKeyListener global_key_listener = nullptr;
 void* global_key_listener_user_data = nullptr;
+bool app_shortcuts_active = true;
+lv_group_t* agent_key_group = nullptr;
 
 constexpr uint32_t kLongPressMs = 700;
 
@@ -411,6 +413,61 @@ void clear_global_key_listener(GlobalKeyListener listener, void* user_data) {
     }
 }
 
+void set_app_shortcuts_enabled(bool enabled) {
+    app_shortcuts_active = enabled;
+}
+
+bool app_shortcuts_enabled() {
+    return app_shortcuts_active;
+}
+
+lv_group_t* ensure_key_group() {
+    // Reuse the existing default group when one is present (the desktop
+    // simulator installs its keypad group as the default). Only create a new
+    // group when no keypad input has one yet.
+    lv_group_t* group = lv_group_get_default();
+    if (!group) {
+        lv_group_t* existing = nullptr;
+        lv_indev_t* indev = lv_indev_get_next(nullptr);
+        while (indev) {
+            if (lv_indev_get_type(indev) == LV_INDEV_TYPE_KEYPAD) {
+                existing = lv_indev_get_group(indev);
+                if (existing) {
+                    break;
+                }
+            }
+            indev = lv_indev_get_next(indev);
+        }
+        group = existing;
+    }
+
+    if (!group) {
+        group = lv_group_create();
+        if (!group) {
+            return nullptr;
+        }
+    }
+    agent_key_group = group;
+
+    // Attach the group to any keypad indev that has none so typing reaches the
+    // focused widget. Pointer input devices are left untouched.
+    lv_indev_t* indev = lv_indev_get_next(nullptr);
+    while (indev) {
+        if (lv_indev_get_type(indev) == LV_INDEV_TYPE_KEYPAD &&
+            lv_indev_get_group(indev) == nullptr) {
+            lv_indev_set_group(indev, agent_key_group);
+        }
+        indev = lv_indev_get_next(indev);
+    }
+
+    return agent_key_group;
+}
+
+void reset_key_group() {
+    if (agent_key_group) {
+        lv_group_remove_all_objs(agent_key_group);
+    }
+}
 const char* describe_key(uint32_t key) {
     switch (key) {
         case LV_KEY_ESC:

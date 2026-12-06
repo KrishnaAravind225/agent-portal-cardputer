@@ -6,13 +6,14 @@
 
 #include "app.h"
 
+#include "agent_screen_manager.h"
+#include "agent_viewmodel.h"
 #include "application_config.h"
 #include "asset_manager.h"
 #include "help_popup.h"
 #include "logger.h"
 #include "linux_input.h"
 #include "screenshot_service.h"
-#include "screen_manager.h"
 #include "base_viewmodel.h"
 #include "theme.h"
 #include "toast.h"
@@ -47,7 +48,7 @@
 #endif
 
 #ifndef APP_CONFIG_FILE
-#define APP_CONFIG_FILE "template-app.conf"
+#define APP_CONFIG_FILE "agent-portal.conf"
 #endif
 
 namespace app {
@@ -72,13 +73,13 @@ std::string writable_config_path() {
     if (const char* xdg_config_home = std::getenv("XDG_CONFIG_HOME")) {
         const std::filesystem::path root(xdg_config_home);
         if (!root.empty() && root.is_absolute()) {
-            return (root / "template-app" / "template-app.conf").string();
+            return (root / "agent-portal" / "agent-portal.conf").string();
         }
     }
     if (const char* home = std::getenv("HOME")) {
         const std::filesystem::path root(home);
         if (!root.empty() && root.is_absolute()) {
-            return (root / ".config" / "template-app" / "template-app.conf").string();
+            return (root / ".config" / "agent-portal" / "agent-portal.conf").string();
         }
     }
     return APP_CONFIG_FILE;
@@ -167,6 +168,12 @@ private:
                 help_popup_->hide();
             }
             return true;
+        }
+
+        // The AI agent screens own ESC for navigation, so only quit when the
+        // escape-based exit shortcut is disabled (i.e. agent screens active).
+        if (!platform::app_shortcuts_enabled()) {
+            return false;
         }
 
         const bool is_escape = key == LV_KEY_ESC;
@@ -270,7 +277,7 @@ lv_display_t* init_device_display() {
 
 int Application::run() {
     logger::Logger::init();
-    logger::Logger::set_tag("template");
+    logger::Logger::set_tag("agent-portal");
 
     lv_init();
 
@@ -279,7 +286,8 @@ int Application::run() {
         LOG_INFO("asset root: {}", root.string());
     }
 
-    viewmodel::BaseViewModel view_model;
+    viewmodel::AgentViewModel agent_view_model;
+    viewmodel::BaseViewModel& view_model = agent_view_model.base_view_model();
     const std::string user_config_path = writable_config_path();
     std::string loaded_config_path = APP_CONFIG_FILE;
     if (user_config_path != APP_CONFIG_FILE) {
@@ -293,11 +301,15 @@ int Application::run() {
     std::string config_error;
     if (load_application_config(loaded_config_path, config, config_error)) {
         view_model.set_dark_mode(config.dark_mode);
-        LOG_INFO("loaded config: {} (dark_mode={})",
+        agent_view_model.client().configure(config.agent);
+        LOG_INFO("loaded config: {} (dark_mode={}, agent={})",
                  loaded_config_path,
-                 config.dark_mode ? "yes" : "no");
-    } else {
+                 config.dark_mode ? "yes" : "no",
+                 config.agent.base_url);
+    }
+    else {
         LOG_WARN("failed to load config {}: {}; using defaults", loaded_config_path, config_error);
+        agent_view_model.client().configure(config.agent);
     }
 
 #if USE_DESKTOP
@@ -320,8 +332,8 @@ int Application::run() {
     simulator_frame.bind_dark_mode(view_model.dark_mode_subject());
 #endif
 
-    ScreenManager screen_manager(view_model, assets);
-    screen_manager.start();
+    AgentScreenManager agent_screens(agent_view_model, assets);
+    agent_screens.start();
     ShortcutController shortcuts(view_model, assets);
 
     DarkModePersistence dark_mode_persistence{user_config_path, view_model.is_dark_mode()};
@@ -341,9 +353,13 @@ int Application::run() {
            && simulator_frame.process_events()
 #endif
     ) {
+        // Drain network events posted by the agent worker thread into UI state.
+        agent_view_model.pump();
         lv_timer_handler();
         lv_delay_ms(5);
     }
+
+    agent_view_model.client().shutdown();
 
     if (quit_observer) {
         lv_observer_remove(quit_observer);

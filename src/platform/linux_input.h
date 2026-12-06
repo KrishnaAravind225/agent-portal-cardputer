@@ -29,4 +29,19 @@ void set_global_key_listener(GlobalKeyListener listener, void* user_data);
 void clear_global_key_listener(GlobalKeyListener listener, void* user_data);
 const char* describe_key(uint32_t key);
 
+// --- Agent screen helpers ---------------------------------------------------
+
+// When false, the application-level ESC/exit shortcuts step aside so focused
+// widgets (text areas, lists) receive key events. Help and screenshot still work.
+void set_app_shortcuts_enabled(bool enabled);
+bool app_shortcuts_enabled();
+
+// Returns the focus group used by text input widgets on the agent screens.
+// Reuses the simulator's default keypad group when present and attaches it to
+// any keypad input device that does not already have one.
+lv_group_t* ensure_key_group();
+
+// Clears stale widgets from the focus group when a new screen is built.
+void reset_key_group();
+
 } // namespace platform

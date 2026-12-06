@@ -17,10 +17,17 @@ namespace app {
 class AssetManager;
 }
 
+namespace viewmodel {
+class AgentViewModel;
+}
+
 namespace screen {
 
 class BaseScreen {
 public:
+    // The agent_view_model constructor is defined inline in the agent screens
+    // (which see the full AgentViewModel type) to avoid a circular include
+    // between the view model and the screen base class.
     BaseScreen(viewmodel::BaseViewModel& view_model, app::AssetManager& assets);
     virtual ~BaseScreen();
 
@@ -32,6 +39,12 @@ public:
 
 protected:
     virtual void build_content(lv_obj_t* content) = 0;
+
+    // True when the screen composes its own full 320x170 layout.
+    virtual bool full_layout() const { return false; }
+
+    // Title shown in the shared title bar. Overridable per screen.
+    virtual const char* title_text() const;
 
     viewmodel::BaseViewModel& view_model();
     app::AssetManager& assets();

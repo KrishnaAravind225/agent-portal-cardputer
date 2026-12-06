@@ -1,8 +1,8 @@
 {
-  "app_name": "Template",
-  "package_name": "template_app",
+  "app_name": "Agent Portal",
+  "package_name": "agent_portal",
   "version": "0.2.1",
-  "description": "Template Application for CardputerZero",
+  "description": "AI agent chat client for CardputerZero with text, photo, and voice input",
 
   "store": {
     "summary": "TODO: one line about your app (placeholders are auto-rejected)",
@@ -18,10 +18,10 @@
     "author": { "github": "TODO-your-github-login", "display_name": "TODO: Your Name" },
     "share_code": "TODO",
     "permissions": {
-      "camera": false,
-      "microphone": false,
+      "camera": true,
+      "microphone": true,
       "imu": false,
-      "network": false,
+      "network": true,
       "additional_hardware": false,
       "background_service": false,
       "external_display": false

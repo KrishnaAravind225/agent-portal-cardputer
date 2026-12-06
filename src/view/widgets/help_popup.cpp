@@ -22,17 +22,17 @@ struct HelpRow {
 };
 
 constexpr std::array<HelpRow, 5> kAppleRows = {{
-    {"HOLD ESC / 4", "Exit"},
-    {"5", "Text weight"},
-    {"6", "Light / dark"},
-    {"7", "Version info"},
-    {"8", "Open counter"},
+    {"HELP", "Toggle this help"},
+    {"PRSC", "Screenshot"},
+    {"TAB", "Focus next control"},
+    {"ENTER", "Send / sign in"},
+    {"ESC", "Back"},
 }};
 
 constexpr std::array<HelpRow, 3> kButterRows = {{
-    {"ESC", "Back to home"},
-    {"Z / LEFT", "Decrease"},
-    {"C / RIGHT", "Increase"},
+    {"HELP", "Toggle this help"},
+    {"PRSC", "Screenshot"},
+    {"TAB", "Focus next control"},
 }};
 
 } // namespace
