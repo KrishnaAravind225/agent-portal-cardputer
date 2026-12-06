@@ -13,11 +13,31 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <string>
 #include <thread>
 #include <vector>
 
+#ifndef _WIN32
+#include <unistd.h>
+#endif
+
 namespace platform::agent {
+namespace {
+
+void client_log(const std::string& message) {
+#if !defined(_WIN32)
+    if (FILE* f = std::fopen("/tmp/agent_portal_media.log", "a")) {
+        std::fprintf(f, "[send] %s\n", message.c_str());
+        std::fclose(f);
+    }
+#else
+    (void)message;
+#endif
+}
+
+} // namespace
+
 namespace {
 
 constexpr int kHttpTimeoutMs = 15000;
@@ -178,9 +198,14 @@ void AgentClient::request_open_thread(const std::string& thread_id) {
 
 void AgentClient::send_message(const std::string& thread_id,
                                const std::string& text,
-                               const std::string& image_data_url) {
-    post([this, thread_id, text, image_data_url]() {
-        do_send_message(thread_id, text, image_data_url);
+                               const std::string& attachment_base64,
+                               const std::string& attachment_kind,
+                               const std::string& attachment_mime,
+                               const std::string& attachment_filename) {
+    post([this, thread_id, text, attachment_base64, attachment_kind, attachment_mime,
+          attachment_filename]() {
+        do_send_message(thread_id, text, attachment_base64, attachment_kind, attachment_mime,
+                        attachment_filename);
     });
 }
 
@@ -378,7 +403,10 @@ void AgentClient::do_open_thread(const std::string& thread_id) {
 
 void AgentClient::do_send_message(const std::string& thread_id,
                                   const std::string& text,
-                                  const std::string& image_data_url) {
+                                  const std::string& attachment_base64,
+                                  const std::string& attachment_kind,
+                                  const std::string& attachment_mime,
+                                  const std::string& attachment_filename) {
     if (!impl_ || impl_->open_thread_id != thread_id) {
         AgentEvent error;
         error.type = EventType::ReplyReceived;
@@ -388,35 +416,51 @@ void AgentClient::do_send_message(const std::string& thread_id,
         return;
     }
 
-    // The documented payload is {message, thread_id}. Attached media is folded
-    // into the message text as a compact marker the agent can interpret.
-    std::string wire_text = text;
-    if (!image_data_url.empty()) {
-        if (!wire_text.empty()) {
-            wire_text += "\n";
-        }
-        wire_text += "[image attached: " + image_data_url + "]";
+    json::Value body;
+    body.set("thread_id", thread_id);
+    body.set("message", text);
+
+    // Attachments are top-level objects per the server contract:
+    //   image / audio / document = { filename, mime_type, data }
+    // where data is raw base64 with no data: prefix. Audio's transcript
+    // replaces `message` server-side, so message may be empty for audio.
+    if (!attachment_base64.empty()) {
+        json::Value attachment;
+        attachment.set("filename", attachment_filename);
+        attachment.set("mime_type", attachment_mime);
+        attachment.set("data", attachment_base64);
+        body.set(attachment_kind, std::move(attachment));
     }
 
-    json::Value body;
-    body.set("message", wire_text);
-    body.set("thread_id", thread_id);
-
     std::string error;
-    if (!impl_->ws.send_text(body.dump(), error)) {
+    const std::string frame_json = body.dump();
+    client_log("send thread=" + thread_id + " kind=" + attachment_kind +
+               " b64_len=" + std::to_string(attachment_base64.size()) +
+               " mime=" + attachment_mime + " name=" + attachment_filename +
+               " data_prefix=" + attachment_base64.substr(0, 12) +
+               " frame_bytes=" + std::to_string(frame_json.size()));
+    if (!impl_->ws.send_text(frame_json, error)) {
         AgentEvent failure;
         failure.type = EventType::ReplyReceived;
         failure.thread_id = thread_id;
         failure.error = error;
+        client_log("send FAILED: " + error);
         post_event(std::move(failure));
         std::lock_guard<std::mutex> lock(state_mutex_);
         connected_ = false;
         return;
     }
+    client_log("send OK, waiting for reply");
 
-    // Stream replies until the socket goes quiet for a little while.
+    // Stream replies. Audio turns are transcribed server-side (Whisper) and can
+    // take a while to produce the first real message, so we keep the long
+    // patience until a chunk actually carries messages; only then do we exit
+    // after a short idle window.
     int idle_rounds = 0;
-    while (idle_rounds < 6) {
+    bool got_message = false;
+    const int idle_after_message = 8;    // ~4.8 s quiet after a real reply = done
+    const int idle_before_message = 180; // ~108 s waiting for the first message
+    while (idle_rounds < (got_message ? idle_after_message : idle_before_message)) {
         std::string payload;
         bool timed_out = false;
         std::string read_error;
@@ -430,10 +474,15 @@ void AgentClient::do_send_message(const std::string& thread_id,
             break;
         }
         idle_rounds = 0;
+        // Clamp the logged chunk so huge frames don't flood the log.
+        client_log("recv chunk bytes=" + std::to_string(payload.size()) +
+                   (payload.size() <= 200 ? (" body=" + payload) : std::string()));
 
         json::Value chunk = json::parse_or_null(payload);
         const auto& data = chunk["data"];
         if (!data.is_object()) {
+            // Ack/keepalive without payload - keep waiting.
+            client_log("recv chunk has no data object (keep waiting)");
             continue;
         }
         for (std::size_t node_index = 0; node_index < data.size(); ++node_index) {
@@ -445,6 +494,7 @@ void AgentClient::do_send_message(const std::string& thread_id,
                     if (message.text.empty() && message.image_data_url.empty()) {
                         continue;
                     }
+                    got_message = true; // a real reply arrived; shorten patience
                     AgentEvent reply;
                     reply.type = EventType::ReplyReceived;
                     reply.thread_id = thread_id;

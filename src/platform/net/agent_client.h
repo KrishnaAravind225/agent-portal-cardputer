@@ -86,10 +86,16 @@ public:
     // Opens a thread: fetches history and connects the WebSocket.
     void request_open_thread(const std::string& thread_id);
 
-    // Sends a user turn over the open WebSocket.
+    // Sends a user turn over the open WebSocket. When `attachment_base64` is
+    // non-empty, it is sent as a top-level `image` or `audio` object
+    // ({filename, mime_type, data}) per the server contract; `data` is raw
+    // base64 with no data: prefix.
     void send_message(const std::string& thread_id,
                       const std::string& text,
-                      const std::string& image_data_url);
+                      const std::string& attachment_base64,
+                      const std::string& attachment_kind,
+                      const std::string& attachment_mime,
+                      const std::string& attachment_filename);
 
     // Closes the WebSocket but keeps the token.
     void close_thread();
@@ -115,7 +121,10 @@ private:
     void do_open_thread(const std::string& thread_id);
     void do_send_message(const std::string& thread_id,
                          const std::string& text,
-                         const std::string& image_data_url);
+                         const std::string& attachment_base64,
+                         const std::string& attachment_kind,
+                         const std::string& attachment_mime,
+                         const std::string& attachment_filename);
 
     mutable std::mutex config_mutex_;
     AgentConfig config_;

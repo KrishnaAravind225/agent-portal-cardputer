@@ -134,65 +134,36 @@ bool save_application_config(const std::string& path,
         }
     }
 
-    std::vector<std::string> lines;
-    std::ifstream input(path);
-    std::string line;
-    while (std::getline(input, line)) {
-        lines.push_back(line);
-    }
-
-    std::vector<std::string> updated;
-    bool in_application_section = false;
-    bool found_application_section = false;
-    bool wrote_dark_mode = false;
-    const std::string dark_mode_line = config.dark_mode ? "dark_mode=yes" : "dark_mode=no";
-
-    for (const auto& current_line : lines) {
-        const auto normalized = trim(current_line);
-        const bool section_header = normalized.size() >= 2 && normalized.front() == '[' &&
-                                    normalized.back() == ']';
-        if (section_header) {
-            if (in_application_section && !wrote_dark_mode) {
-                updated.push_back(dark_mode_line);
-                wrote_dark_mode = true;
-            }
-            in_application_section = is_section(current_line, "application");
-            found_application_section = found_application_section || in_application_section;
-        }
-
-        if (in_application_section && is_key(current_line, "dark_mode")) {
-            if (!wrote_dark_mode) {
-                updated.push_back(dark_mode_line);
-                wrote_dark_mode = true;
-            }
-            continue;
-        }
-        updated.push_back(current_line);
-    }
-
-    if (!wrote_dark_mode) {
-        if (!updated.empty() && !updated.back().empty()) {
-            updated.emplace_back();
-        }
-        if (!found_application_section) {
-            updated.emplace_back("[application]");
-        }
-        updated.push_back(dark_mode_line);
-    }
-
+    // Rewrite the known keys. This is the per-user override file, so it only
+    // needs the values the app writes back (theme + saved credentials).
     std::ofstream output(path, std::ios::trunc);
     if (!output) {
         error = "could not open file for writing";
         return false;
     }
-    for (const auto& updated_line : updated) {
-        output << updated_line << '\n';
+
+    output << "# Managed by Agent Portal\n";
+    output << "[application]\n";
+    output << (config.dark_mode ? "dark_mode=yes\n" : "dark_mode=no\n");
+
+    output << "\n[agent]\n";
+    if (!config.agent.base_url.empty()) {
+        output << "base_url=" << config.agent.base_url << '\n';
     }
+    if (!config.agent.username.empty()) {
+        output << "username=" << config.agent.username << '\n';
+    }
+    if (!config.agent.password.empty()) {
+        output << "password=" << config.agent.password << '\n';
+    }
+    if (!config.agent.thread_prefix.empty()) {
+        output << "thread_prefix=" << config.agent.thread_prefix << '\n';
+    }
+
     if (!output) {
         error = "failed while writing file";
         return false;
     }
-
     return true;
 }
 

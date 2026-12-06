@@ -97,9 +97,15 @@ void persist_dark_mode_observer(lv_observer_t* observer, lv_subject_t* subject) 
     }
     persistence->last_dark_mode = dark_mode;
 
+    // Preserve the rest of the file (e.g. saved login credentials) by loading
+    // the current config first, then updating only the theme.
     ApplicationConfig config;
-    config.dark_mode = dark_mode;
     std::string error;
+    std::string ignored;
+    if (!load_application_config(persistence->config_path, config, ignored)) {
+        // File may not exist yet; defaults are fine.
+    }
+    config.dark_mode = dark_mode;
     if (save_application_config(persistence->config_path, config, error)) {
         LOG_INFO("saved config: {} (dark_mode={})",
                  persistence->config_path,
@@ -311,6 +317,35 @@ int Application::run() {
         LOG_WARN("failed to load config {}: {}; using defaults", loaded_config_path, config_error);
         agent_view_model.client().configure(config.agent);
     }
+
+    // Remember credentials after a successful login so the next launch can
+    // auto-sign in. Persist to the per-user config file.
+    agent_view_model.set_credentials_saved_callback(
+        [user_config_path, base_url = config.agent.base_url,
+         thread_prefix = config.agent.thread_prefix](const std::string& username,
+                                                     const std::string& password) {
+            ApplicationConfig saved;
+            saved.dark_mode = false; // preserve below from existing file
+            saved.agent.base_url = base_url;
+            saved.agent.thread_prefix = thread_prefix;
+            saved.agent.username = username;
+            saved.agent.password = password;
+
+            // Keep the current theme by reading the existing override first.
+            ApplicationConfig existing;
+            std::string ignored;
+            if (load_application_config(user_config_path, existing, ignored)) {
+                saved.dark_mode = existing.dark_mode;
+            }
+
+            std::string save_error;
+            if (save_application_config(user_config_path, saved, save_error)) {
+                LOG_INFO("saved credentials for {}", username);
+            }
+            else {
+                LOG_WARN("could not save credentials: {}", save_error);
+            }
+        });
 
 #if USE_DESKTOP
     DesktopSimulatorFrame simulator_frame(assets);

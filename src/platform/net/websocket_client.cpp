@@ -376,8 +376,11 @@ bool WebSocketClient::send_frame(int opcode, const uint8_t* payload, std::size_t
     }
     else {
         frame.push_back(static_cast<uint8_t>((masked ? 0x80U : 0U) | 127U));
+        // RFC 6455: 64-bit extended payload length, network byte order
+        // (most-significant byte first). shift 56 -> 0 emits big-endian.
+        const uint64_t len = static_cast<uint64_t>(size);
         for (int shift = 56; shift >= 0; shift -= 8) {
-            frame.push_back(static_cast<uint8_t>((static_cast<uint64_t>(size) >> shift) & 0xFFU));
+            frame.push_back(static_cast<uint8_t>((len >> shift) & 0xFFU));
         }
     }
 

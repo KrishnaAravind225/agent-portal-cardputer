@@ -12,6 +12,7 @@
 #include "subjects.h"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -53,6 +54,10 @@ public:
     std::string prefilled_password() const;
     bool has_prefilled_credentials() const;
 
+    // Called after a successful login so the app can persist credentials.
+    void set_credentials_saved_callback(std::function<void(const std::string&,
+                                                           const std::string&)> callback);
+
     // --- Thread actions ---
     void open_thread(const std::string& thread_id);
     void new_thread();
@@ -62,7 +67,15 @@ public:
     // --- Chat actions ---
     void send_text(const std::string& text);
     void capture_photo();
-    void record_voice();
+    // Mic flow: start_recording -> stop_recording (produces a pending clip)
+    // -> play_recording (review) -> send_text sends the pending clip.
+    void start_voice_recording();
+    void stop_voice_recording();
+    void play_voice_recording();
+    bool recording_in_progress() const;
+    bool has_pending_recording() const;
+    lv_subject_t* recording_subject();       // 0 idle, 1 recording
+    lv_subject_t* pending_audio_subject();   // 1 when a recorded clip is ready
     void set_draft(const std::string& text);
     void clear_attachments();
     void remove_last_attachment();
@@ -88,7 +101,6 @@ private:
     void set_status(const std::string& text);
     void set_error(const std::string& text);
     void publish_composer_state();
-    std::string attachment_data_url(const model::AttachmentChip& chip) const;
 
     model::AgentModel model_;
     platform::agent::AgentClient client_;
@@ -101,10 +113,14 @@ private:
     reactive::IntSubject composer_empty_subject_{1};
     reactive::IntSubject attachment_count_subject_{0};
     reactive::StringSubject<160> error_subject_{""};
+    reactive::IntSubject recording_subject_{0};
+    reactive::IntSubject pending_audio_subject_{0};
 
     std::vector<model::ChatLine> chat_lines_;
     std::string status_{"Sign in to continue"};
     std::string last_error_;
+    std::string pending_password_;
+    std::function<void(const std::string&, const std::string&)> credentials_saved_callback_;
 };
 
 } // namespace viewmodel

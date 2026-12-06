@@ -88,6 +88,7 @@ void AgentViewModel::login(const std::string& username, const std::string& passw
     }
 
     model_.set_username(trimmed_user);
+    pending_password_ = password; // remembered to save on success
     model_.set_busy(true);
     set_error("");
     set_status("Signing in...");
@@ -117,6 +118,11 @@ std::string AgentViewModel::prefilled_password() const {
 bool AgentViewModel::has_prefilled_credentials() const {
     const auto config = client_.config();
     return !config.username.empty() && !config.password.empty();
+}
+
+void AgentViewModel::set_credentials_saved_callback(
+    std::function<void(const std::string&, const std::string&)> callback) {
+    credentials_saved_callback_ = std::move(callback);
 }
 
 // --- Threads ---------------------------------------------------------------
@@ -162,20 +168,21 @@ void AgentViewModel::send_text(const std::string& text) {
         return;
     }
 
-    std::string outgoing = trimmed;
-    // Fold attachments into the message as data URLs so the agent sees them.
-    // The transcript shows a short label instead of the raw payload.
     std::string display = trimmed;
-    for (const auto& chip : model_.attachments()) {
-        const std::string url = attachment_data_url(chip);
-        if (url.empty()) {
-            continue;
-        }
-        if (!outgoing.empty()) {
-            outgoing += "\n";
-        }
-        outgoing += "[ " + chip.label + ": " + url + " ]";
+    std::string attachment_b64;
+    std::string attachment_kind;
+    std::string attachment_mime;
+    std::string attachment_filename;
 
+    // Send the first attachment as a top-level image/audio object. (The
+    // composer holds at most one attachment in normal use.)
+    if (!model_.attachments().empty()) {
+        const auto& chip = model_.attachments().front();
+        attachment_b64 = chip.data;
+        attachment_kind =
+            chip.kind == model::AttachmentChip::Kind::Photo ? "image" : "audio";
+        attachment_mime = chip.mime;
+        attachment_filename = chip.filename;
         if (!display.empty()) {
             display += " ";
         }
@@ -191,7 +198,7 @@ void AgentViewModel::send_text(const std::string& text) {
     // Show the user's turn immediately; the reply arrives via the event pump.
     model::ChatLine line;
     line.role = "human";
-    line.text = display;
+    line.text = display.empty() ? "[attachment]" : display;
     chat_lines_.push_back(line);
     if (chat_lines_.size() > kMaxChatLines) {
         chat_lines_.erase(chat_lines_.begin(),
@@ -200,8 +207,10 @@ void AgentViewModel::send_text(const std::string& text) {
     chat_revision_subject_.set(chat_revision_subject_.value() + 1);
     model_.set_busy(true);
 
-    client_.send_message(model_.active_thread(), outgoing, std::string());
+    client_.send_message(model_.active_thread(), trimmed, attachment_b64, attachment_kind,
+                         attachment_mime, attachment_filename);
     model_.clear_attachments();
+    pending_audio_subject_.set(0);
     publish_composer_state();
 }
 
@@ -222,10 +231,11 @@ void AgentViewModel::capture_photo() {
     model::AttachmentChip chip;
     chip.kind = model::AttachmentChip::Kind::Photo;
     chip.label = "photo";
-    chip.data = platform::codec::base64_encode(result.png);
-    chip.data_url = "data:image/png;base64," + chip.data;
+    chip.filename = (result.mime == "image/png") ? "photo.png" : "photo.jpg";
+    chip.mime = result.mime;
+    chip.data = platform::codec::base64_encode(result.data);
     // Keep the composer light: photos are the largest attachment type.
-    if (chip.data_url.size() > 120000) {
+    if (chip.data.size() > 600000) {
         set_error("Photo too large to attach");
         return;
     }
@@ -234,28 +244,102 @@ void AgentViewModel::capture_photo() {
     publish_composer_state();
 }
 
-void AgentViewModel::record_voice() {
+void AgentViewModel::start_voice_recording() {
     if (!platform::media::microphone_supported()) {
         set_error("Microphone capture is unavailable on this build");
         return;
     }
-    set_status("Recording...");
-    connection_subject_.set(1);
-    const auto result = platform::media::record_wav(4000);
-    connection_subject_.set(model_.busy() ? 1 : 0);
+    if (pending_audio_subject_.value()) {
+        // Starting a new recording discards any un-sent clip.
+        model_.clear_attachments();
+        pending_audio_subject_.set(0);
+        publish_composer_state();
+    }
+    // Show feedback immediately; the first probe may take ~1-2 s.
+    set_status("Starting microphone...");
+    set_error("");
+    if (!platform::media::start_recording()) {
+        set_error("No microphone input found (check the audio device)");
+        set_status("Ready");
+        recording_subject_.set(0);
+        return;
+    }
+    set_error("");
+    set_status("Recording... tap STOP when done");
+    recording_subject_.set(1);
+}
+
+void AgentViewModel::stop_voice_recording() {
+    // Always attempt to stop and collect whatever was recorded, even if the
+    // platform reports the recorder already finished (avoids a stuck STOP).
+    if (!recording_subject_.value() && !platform::media::recording_active()) {
+        recording_subject_.set(0);
+        return;
+    }
+    int recorded_ms = 0;
+    const auto result = platform::media::stop_and_get_wav(&recorded_ms);
+    recording_subject_.set(0);
     if (!result.success) {
         set_error("Recording failed: " + result.error);
+        set_status("Ready");
+        publish_composer_state();
         return;
     }
 
     model::AttachmentChip chip;
     chip.kind = model::AttachmentChip::Kind::Audio;
     chip.label = "audio";
-    chip.data = platform::codec::base64_encode(result.wav);
-    chip.data_url = "data:audio/wav;base64," + chip.data;
+    chip.filename = result.filename;
+    chip.mime = result.mime;
+    const auto& bytes = result.audio.empty() ? result.wav : result.audio;
+    chip.data = platform::codec::base64_encode(bytes);
+    if (chip.data.size() > 900000) {
+        set_error("Audio clip too large to attach");
+        set_status("Ready");
+        return;
+    }
     model_.add_attachment(std::move(chip));
-    set_status("Voice clip attached");
+    pending_audio_subject_.set(1);
+    set_status("Voice clip ready - PLAY to review, or Send");
     publish_composer_state();
+}
+
+void AgentViewModel::play_voice_recording() {
+    if (!pending_audio_subject_.value() || model_.attachments().empty()) {
+        set_error("No recorded clip to play");
+        return;
+    }
+    const auto& chip = model_.attachments().back();
+    std::vector<uint8_t> wav;
+    if (!platform::codec::base64_decode(chip.data, wav)) {
+        set_error("Could not decode recorded clip");
+        return;
+    }
+    set_status("Playing...");
+    std::string error;
+    if (!platform::media::play_wav(wav, error)) {
+        set_error("Playback failed: " + error);
+        return;
+    }
+    set_status("Voice clip ready - PLAY to review, or Send");
+}
+
+bool AgentViewModel::recording_in_progress() const {
+    // Drive UI state from our own flag so the button and the click handler never
+    // disagree (the platform recorder can stop on its own, e.g. 120 s cap).
+    return recording_subject_.value() != 0;
+}
+
+bool AgentViewModel::has_pending_recording() const {
+    return pending_audio_subject_.value() != 0;
+}
+
+lv_subject_t* AgentViewModel::recording_subject() {
+    return recording_subject_.native();
+}
+
+lv_subject_t* AgentViewModel::pending_audio_subject() {
+    return pending_audio_subject_.native();
 }
 
 void AgentViewModel::set_draft(const std::string& text) {
@@ -265,6 +349,7 @@ void AgentViewModel::set_draft(const std::string& text) {
 
 void AgentViewModel::clear_attachments() {
     model_.clear_attachments();
+    pending_audio_subject_.set(0);
     publish_composer_state();
 }
 
@@ -309,6 +394,10 @@ void AgentViewModel::apply_event(const platform::agent::AgentEvent& event) {
                 model_.set_logged_in(true);
                 set_error("");
                 set_status("Signed in");
+                // Remember the credentials so the next launch auto-signs in.
+                if (credentials_saved_callback_ && !pending_password_.empty()) {
+                    credentials_saved_callback_(model_.username(), pending_password_);
+                }
                 show_threads();
             }
             else {
@@ -424,10 +513,6 @@ void AgentViewModel::publish_composer_state() {
     const bool empty = model_.draft().empty() && model_.attachments().empty();
     composer_empty_subject_.set(empty ? 1 : 0);
     attachment_count_subject_.set(static_cast<int32_t>(model_.attachments().size()));
-}
-
-std::string AgentViewModel::attachment_data_url(const model::AttachmentChip& chip) const {
-    return chip.data_url;
 }
 
 } // namespace viewmodel

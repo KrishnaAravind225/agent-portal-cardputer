@@ -48,6 +48,8 @@ struct EvdevKeypad {
     bool router_event_pending{false};
     uint32_t router_key{0};
     bool router_pressed{false};
+    bool shift{false};
+    bool caps{false};
 };
 #endif
 
@@ -185,37 +187,99 @@ void key_event_cb(lv_event_t* event) {
 }
 
 #if !USE_DESKTOP
-uint32_t map_evdev_key(uint16_t code) {
+// Maps an evdev key code to the character/control key LVGL should receive.
+// `shift` and `caps` affect letters and the shifted symbol row. Non-printable
+// or unmapped keys return 0 and are ignored by the caller.
+uint32_t map_evdev_key(uint16_t code, bool shift, bool caps) {
+    const auto letter = [&](char lower) -> uint32_t {
+        const bool upper = shift != caps; // XOR: caps inverts shift
+        return static_cast<uint32_t>(upper ? static_cast<char>(lower - 'a' + 'A') : lower);
+    };
+    const auto shifted = [&](char normal, char with_shift) -> uint32_t {
+        return static_cast<uint32_t>(shift ? with_shift : normal);
+    };
+
     switch (code) {
-        case KEY_ESC:
-            return LV_KEY_ESC;
-        case KEY_LEFT:
-            return LV_KEY_LEFT;
-        case KEY_RIGHT:
-            return LV_KEY_RIGHT;
-        case KEY_Z:
-            return 'z';
-        case KEY_C:
-            return 'c';
-        case KEY_4:
-            return '4';
-        case KEY_5:
-            return '5';
-        case KEY_6:
-            return '6';
-        case KEY_7:
-            return '7';
-        case KEY_8:
-            return '8';
-        case KEY_SYSRQ:
-            return kKeyPrintScreen;
-        case KEY_HELP:
-            return kKeyHelp;
+        // --- Navigation / control ---
+        case KEY_ESC: return LV_KEY_ESC;
+        case KEY_LEFT: return LV_KEY_LEFT;
+        case KEY_RIGHT: return LV_KEY_RIGHT;
+        case KEY_UP: return LV_KEY_UP;
+        case KEY_DOWN: return LV_KEY_DOWN;
+        case KEY_HOME: return LV_KEY_HOME;
+        case KEY_END: return LV_KEY_END;
+        case KEY_PAGEUP: return LV_KEY_PREV;
+        case KEY_PAGEDOWN: return LV_KEY_NEXT;
+        case KEY_BACKSPACE: return LV_KEY_BACKSPACE;
+        case KEY_DELETE: return LV_KEY_DEL;
+        case KEY_ENTER:
+        case KEY_KPENTER: return LV_KEY_ENTER;
+        case KEY_TAB: return LV_KEY_NEXT;
+        case KEY_SYSRQ: return kKeyPrintScreen;
+        case KEY_HELP: return kKeyHelp;
+
+        // --- Digits and their shifted symbols ---
+        case KEY_1: return shifted('1', '!');
+        case KEY_2: return shifted('2', '@');
+        case KEY_3: return shifted('3', '#');
+        case KEY_4: return shifted('4', '$');
+        case KEY_5: return shifted('5', '%');
+        case KEY_6: return shifted('6', '^');
+        case KEY_7: return shifted('7', '&');
+        case KEY_8: return shifted('8', '*');
+        case KEY_9: return shifted('9', '(');
+        case KEY_0: return shifted('0', ')');
+
+        // --- Letters ---
+        case KEY_A: return letter('a');
+        case KEY_B: return letter('b');
+        case KEY_C: return letter('c');
+        case KEY_D: return letter('d');
+        case KEY_E: return letter('e');
+        case KEY_F: return letter('f');
+        case KEY_G: return letter('g');
+        case KEY_H: return letter('h');
+        case KEY_I: return letter('i');
+        case KEY_J: return letter('j');
+        case KEY_K: return letter('k');
+        case KEY_L: return letter('l');
+        case KEY_M: return letter('m');
+        case KEY_N: return letter('n');
+        case KEY_O: return letter('o');
+        case KEY_P: return letter('p');
+        case KEY_Q: return letter('q');
+        case KEY_R: return letter('r');
+        case KEY_S: return letter('s');
+        case KEY_T: return letter('t');
+        case KEY_U: return letter('u');
+        case KEY_V: return letter('v');
+        case KEY_W: return letter('w');
+        case KEY_X: return letter('x');
+        case KEY_Y: return letter('y');
+        case KEY_Z: return letter('z');
+
+        // --- Punctuation / symbols ---
+        case KEY_SPACE: return ' ';
+        case KEY_MINUS: return shifted('-', '_');
+        case KEY_EQUAL: return shifted('=', '+');
+        case KEY_LEFTBRACE: return shifted('[', '{');
+        case KEY_RIGHTBRACE: return shifted(']', '}');
+        case KEY_BACKSLASH: return shifted('\\', '|');
+        case KEY_SEMICOLON: return shifted(';', ':');
+        case KEY_APOSTROPHE: return shifted('\'', '"');
+        case KEY_GRAVE: return shifted('`', '~');
+        case KEY_COMMA: return shifted(',', '<');
+        case KEY_DOT: return shifted('.', '>');
+        case KEY_SLASH: return shifted('/', '?');
+
         default:
             return 0;
     }
 }
 
+// Returns true when the device exposes a usable keyboard: any letter, digit,
+// or the arrow/escape keys. This keeps keypad detection working while also
+// accepting full keyboards for text entry.
 bool has_nav_keys(int fd) {
     unsigned long key_bits[(KEY_MAX / (sizeof(unsigned long) * 8)) + 1] = {};
     if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(key_bits)), key_bits) < 0) {
@@ -227,9 +291,9 @@ bool has_nav_keys(int fd) {
         return (key_bits[code / bits_per_word] & (1UL << (code % bits_per_word))) != 0;
     };
 
-    return has_key(KEY_ESC) || has_key(KEY_LEFT) || has_key(KEY_RIGHT) || has_key(KEY_Z) ||
-           has_key(KEY_C) || has_key(KEY_4) || has_key(KEY_5) || has_key(KEY_6) ||
-           has_key(KEY_7) || has_key(KEY_8) || has_key(KEY_SYSRQ) || has_key(KEY_HELP);
+    return has_key(KEY_A) || has_key(KEY_Z) || has_key(KEY_0) || has_key(KEY_1) ||
+           has_key(KEY_ENTER) || has_key(KEY_BACKSPACE) || has_key(KEY_SPACE) ||
+           has_key(KEY_ESC) || has_key(KEY_LEFT) || has_key(KEY_RIGHT);
 }
 
 void evdev_read_cb(lv_indev_t* indev, lv_indev_data_t* data) {
@@ -246,8 +310,22 @@ void evdev_read_cb(lv_indev_t* indev, lv_indev_data_t* data) {
             continue;
         }
 
-        const auto key = map_evdev_key(input.code);
-        if (!key || input.value == 2) {
+        // Track modifier state (press and release) without consuming the event.
+        if (input.code == KEY_LEFTSHIFT || input.code == KEY_RIGHTSHIFT) {
+            keypad->shift = input.value != 0;
+            continue;
+        }
+        if (input.code == KEY_CAPSLOCK && input.value == 1) {
+            keypad->caps = !keypad->caps;
+            continue;
+        }
+
+        if (input.value == 2) {
+            continue; // ignore auto-repeat
+        }
+
+        const auto key = map_evdev_key(input.code, keypad->shift, keypad->caps);
+        if (!key) {
             continue;
         }
 

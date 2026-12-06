@@ -26,8 +26,9 @@ struct AttachmentChip {
     };
     Kind kind{Kind::Photo};
     std::string label;
-    std::string data;      // raw bytes (PNG) or WAV, base64-encoded for transport
-    std::string data_url;  // data:<mime>;base64,<data>
+    std::string filename;  // e.g. "photo.jpg" / "recording.wav"
+    std::string mime;      // e.g. "image/jpeg" / "audio/wav"
+    std::string data;      // raw base64 bytes (no data: prefix) for transport
 };
 
 class AgentModel {

@@ -1,0 +1,11 @@
+[0/2] Re-checking globbed directories...
+[1/6] Building CXX object CMakeFiles/agent_portal_platform.dir/Release/src/platform/net/agent_client.cpp.o
+[2/6] Linking CXX static library Release/libagent_portal_platform.a
+[3/6] Building CXX object CMakeFiles/agent_portal_view.dir/Release/src/view/screens/agent_chat_screen.cpp.o
+[4/6] Linking CXX static library Release/libagent_portal_view.a
+[5/6] Linking CXX executable Release/agent_portal
+CPack: Create package using DEB
+CPack: Install projects
+CPack: - Install project: agent_portal [Release]
+CPack: Create package
+CPack: - package: /src/dist/AgentPortal_0.2.1_rev1_arm64.deb generated.
